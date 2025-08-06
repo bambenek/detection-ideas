@@ -1,0 +1,66 @@
+let ioc_domains = dynamic([
+    "admitab.com", "edmitab.com", "click.videocontrolls.com", "c.undiscord.com",
+    "click.darktheme.net", "c.jermikro.com", "c.untwitter.com", "c.unyoutube.net",
+    "admitclick.net", "addmitad.com", "admiitad.com", "abmitab.com", "admitlink.net"
+]);
+let extension_ids = dynamic([
+    "kgmeffmlnkfnjpgmdndccklfigfhajen", "dpdibkjjgbaadnnjhkmmnenkmbnhpobj", "gaiceihehajjahakcglkhmdbbdclbnlf",
+    "mlgbkfnjdmaoldgagamcnommbbnhfnhf", "eckokfcjbjbgjifpcbdmengnabecdakp", "mgbhdehiapbjamfgekfpebmhmnmcmemg",
+    "cbajickflblmpjodnjoldpiicfmecmif", "pdbfcnhlobhoahcamoefbfodpmklgmjm", "eokjikchkppnkdipbiggnmlkahcdkikp",
+    "ihbiedpeaicgipncdnnkikeehnjiddck", "jjdajogomggcjifnjgkpghcijgkbcjdi", "mmcnmppeeghenglmidpmjkaiamcacmgm",
+    "ojdkklpgpacpicaobnhankbalkkgaafp", "lodeighbngipjjedfelnboplhgediclp", "hkjagicdaogfgdifaklcgajmgefjllmd",
+    "gflkbgebojohihfnnplhbdakoipdbpdm", "kpilmncnoafddjpnbhepaiilgkdcieaf", "caibdnkmpnjhjdfnomfhijhmebigcelo"
+]);
+// Section 1: Detect network traffic to known RedDirection C2 domains
+DeviceNetworkEvents
+| where TimeGenerated > ago(30d)
+| where isnotempty(RemoteUrl)
+| where RemoteUrl has_any (ioc_domains)
+| extend EventType = "C2 Domain Contact"
+// Project common columns and cast types to string for union compatibility
+| project
+    TimeGenerated,
+    DeviceName,
+    EventType,
+    RemoteUrl,
+    RemoteIP,
+    RemotePort = tostring(RemotePort),
+    InitiatingProcessAccountName,
+    InitiatingProcessFileName,
+    InitiatingProcessCommandLine,
+    ReportId = tostring(ReportId),
+    ActionType,
+    Protocol
+| union (
+    // Section 2: Detect malicious extension .crx file creations
+    DeviceFileEvents
+    | where TimeGenerated > ago(30d)
+    | where ActionType == "FileCreated"
+    // Look for .crx files created in a temporary download folder for web extensions.
+    | where FolderPath has "Webstore Downloads" and FileName endswith ".crx"
+    // The regex extracts the extension ID from the folder path. This logic may be specific to certain environments and could require tuning.
+    | extend ExtractedId = extract(@"Webstore Downloads[\\/](.+?)_\d+\.crx", 1, FolderPath)
+    | where ExtractedId in~ (extension_ids)
+    | extend Browser = case(
+        FolderPath has @"Google\Chrome", "Chrome",
+        FolderPath has @"Microsoft\Edge", "Edge",
+        "Unknown"
+    )
+    | extend EventType = "Malicious Extension .crx Drop"
+    // Project columns to align with DeviceNetworkEvents for the union operation
+    | project
+        TimeGenerated,
+        DeviceName,
+        EventType,
+        RemoteUrl = ExtractedId, // Store Extension ID
+        RemoteIP = Browser, // Store Browser name
+        RemotePort = FolderPath, // Store full path
+        InitiatingProcessAccountName,
+        InitiatingProcessFileName = FileName,
+        InitiatingProcessCommandLine,
+        ReportId = "", // Align schema
+        ActionType,
+        Protocol = "" // Align schema
+)
+| sort by TimeGenerated desc
+
